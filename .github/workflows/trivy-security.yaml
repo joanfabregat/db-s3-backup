@@ -1,0 +1,117 @@
+# Scheduled scans run Sunday evening in America/Los_Angeles (Monday 06:00 UTC).
+# Trivy collects every severity; the existing KEV/EPSS action decides the gate.
+name: Trivy security scans
+
+on:
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays at 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  TRIVY_SKIP_VERSION_CHECK: 'true'
+  TRIVY_INCLUDE_DEV_DEPS: 'true'
+
+jobs:
+  source:
+    name: Scan source dependencies
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select exclusions
+        id: ignore
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f .trivyignore.yaml ]]; then
+            echo "file=.trivyignore.yaml" >> "$GITHUB_OUTPUT"
+          else
+            printf 'vulnerabilities: []\n' > "$RUNNER_TEMP/no-exclusions.yaml"
+            echo "file=$RUNNER_TEMP/no-exclusions.yaml" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Trivy
+        uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
+        with:
+          tool: trivy@0.71.0
+      - name: Collect vulnerabilities
+        env:
+          IGNORE_FILE: ${{ steps.ignore.outputs.file }}
+        run: |
+          trivy fs --scanners vuln --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --show-suppressed --ignorefile "$IGNORE_FILE" \
+            --format json --exit-code 0 --output trivy-source.json .
+      - name: Gate on KEV and EPSS
+        uses: fogandfrog/trivy-kev-epss-action@8ce910224fb3b7593f38b985092d7ef1762d2e6d # v1.0.0
+        with:
+          report: trivy-source.json
+          trivyignore: ${{ steps.ignore.outputs.file }}
+          output: trivy-source-enriched.json
+          title: Source dependencies (${{ github.repository }})
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trivy-source
+          path: |
+            trivy-source.json
+            trivy-source-enriched.json
+          if-no-files-found: warn
+
+  image:
+    name: Scan published image
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select exclusions
+        id: ignore
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f .trivyignore.yaml ]]; then
+            echo "file=.trivyignore.yaml" >> "$GITHUB_OUTPUT"
+          else
+            printf 'vulnerabilities: []\n' > "$RUNNER_TEMP/no-exclusions.yaml"
+            echo "file=$RUNNER_TEMP/no-exclusions.yaml" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Trivy
+        uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
+        with:
+          tool: trivy@0.71.0
+      - name: Collect vulnerabilities
+        env:
+          IGNORE_FILE: ${{ steps.ignore.outputs.file }}
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          trivy image --image-src remote --scanners vuln --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --show-suppressed --ignorefile "$IGNORE_FILE" \
+            --format json --exit-code 0 --output trivy-image.json ghcr.io/joanfabregat/db-s3-backup:latest
+      - name: Gate on KEV and EPSS
+        uses: fogandfrog/trivy-kev-epss-action@8ce910224fb3b7593f38b985092d7ef1762d2e6d # v1.0.0
+        with:
+          report: trivy-image.json
+          trivyignore: ${{ steps.ignore.outputs.file }}
+          output: trivy-image-enriched.json
+          title: Published image (${{ github.repository }})
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trivy-image
+          path: |
+            trivy-image.json
+            trivy-image-enriched.json
+          if-no-files-found: warn
