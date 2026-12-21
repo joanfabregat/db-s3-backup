@@ -66,10 +66,13 @@ jobs:
           if-no-files-found: warn
 
   image:
-    name: Scan published image
+    name: ${{ github.event_name == 'pull_request' && 'Scan candidate image' || 'Scan published image' }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      IMAGE_REF: ${{ github.event_name == 'pull_request' && 'db-s3-backup:scan' || 'ghcr.io/joanfabregat/db-s3-backup:latest' }}
+      IMAGE_SOURCE: ${{ github.event_name == 'pull_request' && 'docker' || 'remote' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,22 +93,25 @@ jobs:
         uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
         with:
           tool: trivy@0.71.0
+      - name: Build candidate image
+        if: github.event_name == 'pull_request'
+        run: docker build --tag "$IMAGE_REF" .
       - name: Collect vulnerabilities
         env:
           IGNORE_FILE: ${{ steps.ignore.outputs.file }}
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_USERNAME: ${{ github.event_name != 'pull_request' && github.actor || '' }}
+          TRIVY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.GITHUB_TOKEN || '' }}
         run: |
-          trivy image --image-src remote --scanners vuln --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+          trivy image --image-src "$IMAGE_SOURCE" --scanners vuln --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
             --show-suppressed --ignorefile "$IGNORE_FILE" \
-            --format json --exit-code 0 --output trivy-image.json ghcr.io/joanfabregat/db-s3-backup:latest
+            --format json --exit-code 0 --output trivy-image.json "$IMAGE_REF"
       - name: Gate on KEV and EPSS
         uses: fogandfrog/trivy-kev-epss-action@8ce910224fb3b7593f38b985092d7ef1762d2e6d # v1.0.0
         with:
           report: trivy-image.json
           trivyignore: ${{ steps.ignore.outputs.file }}
           output: trivy-image-enriched.json
-          title: Published image (${{ github.repository }})
+          title: Image (${{ env.IMAGE_REF }})
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
